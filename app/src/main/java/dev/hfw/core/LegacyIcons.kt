@@ -33,20 +33,6 @@ internal object LegacyIcons {
 
     private val cache = ConcurrentHashMap<String, Entry>()
 
-    private val noted = HashSet<String>()
-
-    /**
-     * Writes [msg] to [HealthLog] (the in-app log + the module log) once per [key]. payload() runs on every
-     * ApplicationInfo system_server hands out, so anything it reports has to be de-duplicated.
-     */
-    fun note(key: String, msg: String) {
-        synchronized(noted) {
-            if (noted.size >= 512) noted.clear()
-            if (!noted.add(key)) return
-        }
-        HealthLog.event("legacy icon: $msg")
-    }
-
     fun iconFile(pkg: String, scopedUserId: Int?): File =
         File(File(StateStore.dir, "icons"), if (scopedUserId != null) "${scopedUserId}_$pkg.png" else "$pkg.png")
 
@@ -74,23 +60,12 @@ internal object LegacyIcons {
     /** The icon bytes and the revision they belong to for [pkg] in [userId]; null when the app has no (usable) custom icon. */
     fun payload(pkg: String, userId: Int): Pair<ByteArray, Long>? {
         val snap = StateStore.snapshot
-        val rule = snap.iconRuleOf(pkg, userId) ?: return null // no rule = a normal app; deliberately not logged
+        val rule = snap.iconRuleOf(pkg, userId) ?: return null
         // overlayRev/overlayStatus are written by IconOverlays.apply *after* the file is in place: the client may only
         // ever see a revision whose bytes are already on disk, otherwise it would cache the old picture under the new one.
-        if (rule.iconRev <= 0L || rule.overlayRev <= 0L || rule.overlayStatus != Overlay.OK) {
-            note("$pkg:$userId:state:${rule.iconRev}:${rule.overlayRev}:${rule.overlayStatus}",
-                "$pkg u$userId has an icon rule but it is not ready, nothing attached (iconRev=${rule.iconRev} overlayRev=${rule.overlayRev} overlayStatus=${rule.overlayStatus}, OK=${Overlay.OK})")
-            return null
-        }
+        if (rule.iconRev <= 0L || rule.overlayRev <= 0L || rule.overlayStatus != Overlay.OK) return null
         val scoped = if (snap.icons[userId]?.containsKey(pkg) == true) userId else null
-        val file = iconFile(pkg, scoped)
-        val bytes = read(file)
-        if (bytes == null) {
-            note("$pkg:$userId:file:${rule.overlayRev}",
-                "$pkg u$userId rule is ready (rev ${rule.overlayRev}) but the PNG is missing, empty or over $MAX_PAYLOAD_BYTES bytes: ${file.path} exists=${file.exists()} length=${file.length()}")
-            return null
-        }
-        note("$pkg:$userId:ready:${rule.overlayRev}:${bytes.size}", "$pkg u$userId payload ready (rev ${rule.overlayRev}, ${bytes.size} bytes, ${file.path})")
+        val bytes = read(iconFile(pkg, scoped)) ?: return null
         return bytes to rule.overlayRev
     }
 

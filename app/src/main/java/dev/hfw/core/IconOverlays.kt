@@ -198,11 +198,7 @@ internal class IconOverlays {
 
     /** Android 8-13: just keep the PNG on disk; [LegacyIcons] hands it out with the ApplicationInfo once this reports OK. */
     private fun applyLegacy(ctx: Context, pkg: String, scopedUserId: Int?): Outcome {
-        if (StateStore.wiped) {
-            HealthLog.event("legacy icon: $pkg not applied, the module state was wiped")
-            return Outcome(Overlay.FAILED, 0L)
-        }
-        HealthLog.event("legacy icon: applying $pkg (scopedUser=${scopedUserId ?: "global"})")
+        if (StateStore.wiped) return Outcome(Overlay.FAILED, 0L)
         val identity = Binder.clearCallingIdentity()
         try {
             val fetchArg = if (scopedUserId != null) "$scopedUserId:$pkg" else pkg
