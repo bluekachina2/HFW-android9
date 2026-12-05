@@ -11,6 +11,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="application/zip" />
         </intent>
+        <intent><action android:name="org.adw.launcher.THEMES" /></intent>
+        <intent><action android:name="com.novalauncher.THEME" /></intent>
+        <intent><action android:name="com.gau.go.launcherex.theme" /></intent>
+        <intent><action android:name="org.adw.launcher.icons.ACTION_PICK_ICON" /></intent>
     </queries>
 
     <application
