@@ -213,7 +213,6 @@ internal class IconOverlays {
             LegacyIcons.evict(pkg, scopedUserId)
             lastResult = 1
             HealthLog.event("icon stored for $pkg (rev $rev, ${png.size} bytes, client-side hook)")
-            LauncherIconCache.wipeAsync()
             return Outcome(Overlay.OK, rev)
         } catch (t: Throwable) {
             HealthLog.event("$pkg: storing the icon failed: ${root(t)}")

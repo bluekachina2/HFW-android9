@@ -21,6 +21,7 @@ internal object LauncherIconCache {
         if (!running.compareAndSet(false, true)) return
         Thread({
             try {
+                Thread.sleep(1500) // let the new icon reach the package manager before the launcher restarts and re-reads it
                 val p = ProcessBuilder("su", "-c", SCRIPT).redirectErrorStream(true).start()
                 p.inputStream.readBytes()
                 p.waitFor()
