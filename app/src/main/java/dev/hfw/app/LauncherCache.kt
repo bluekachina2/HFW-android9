@@ -18,13 +18,12 @@ import kotlinx.coroutines.withContext
  * happens. The same commands live in scripts/wipe-launcher-icons.sh for running by hand.
  */
 object LauncherCache {
-    private const val PKG = "com.sec.android.app.launcher"
-    private const val DB = "/data/data/$PKG/databases/launcher.db"
-    // [l] keeps the pattern from matching the shell that runs this very script (pkill -f would kill it before it got to sqlite3)
+    // pkill -f matches the full command line, including the shell that runs this script: the package name must never appear
+    // in it as a whole word ([l]auncher, and the db path is built from $P), or the shell kills itself (exit 143).
     private const val KILL = "pkill -f 'com.sec.android.app.[l]auncher'"
     // an app process has a shorter PATH than adb shell: add the places sqlite3 / pkill usually live (Magisk, busybox, xbin)
     private const val PATHS = "export PATH=\$PATH:/sbin:/system/bin:/system/xbin:/vendor/bin:/data/adb/magisk:/data/adb/ksu/bin:/data/adb/ap/bin"
-    private const val SCRIPT = "$PATHS; $KILL; sqlite3 $DB \"delete from icons;\"; rc=\$?; $KILL; exit \$rc"
+    private const val SCRIPT = "$PATHS; P=com.sec.android.app; $KILL; sqlite3 /data/data/\${P}.launcher/databases/launcher.db \"delete from icons;\"; rc=\$?; $KILL; exit \$rc"
 
     /** Time for system_server to finish building the new icon before the launcher restarts and re-reads it. */
     private const val SETTLE_MS = 2500L
