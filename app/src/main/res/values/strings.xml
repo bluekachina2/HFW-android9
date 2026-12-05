@@ -64,6 +64,14 @@
     <string name="icon_picker_title">Choose an icon</string>
     <string name="icon_picker_hint">Pick an image. It is cropped to a square and applied system-wide.</string>
     <string name="icon_from_gallery">Choose from gallery</string>
+    <string name="icon_from_pack">Choose from icon pack</string>
+    <string name="icon_pack_title">Choose an icon pack</string>
+    <string name="icon_pack_none">No icon packs found. Install an ADW, Nova or Go launcher compatible icon pack and reopen this.</string>
+    <string name="icon_pack_back">Packs</string>
+    <string name="icon_pack_search">Search icons</string>
+    <string name="icon_pack_suggested">Matches this app</string>
+    <string name="icon_pack_all">All icons (%1$d)</string>
+    <string name="icon_pack_unreadable">This pack does not list its icons in a format HFW can read.</string>
     <string name="icon_reset">Restore original icon</string>
     <string name="module_required_title">SELinux module required</string>
     <string name="module_required_body">Custom icons need a small SELinux rule module. Open it with your root manager (KernelSU, Magisk or APatch), confirm the install and reboot. Names and hiding work without it.</string>
