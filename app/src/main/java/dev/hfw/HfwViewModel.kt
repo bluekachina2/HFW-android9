@@ -17,6 +17,8 @@ import dev.hfw.app.ImportResult
 import dev.hfw.app.Services
 import dev.hfw.app.Syncer
 import dev.hfw.app.IconCodec
+import dev.hfw.app.IconPackInfo
+import dev.hfw.app.IconPackRepo
 import dev.hfw.data.ActivityEntry
 import dev.hfw.data.ActivityKind
 import dev.hfw.data.AppFilter
@@ -588,17 +590,42 @@ class HfwViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (png == null) { _messages.trySend(R.string.msg_icon_unreadable); return@launch }
-            // One batch for every profile: either all of them change or none does (and the hook is told once).
-            val ops = ArrayList<Op>()
-            val icons = ArrayList<Pair<String, ByteArray>>()
-            for (t in targets(item, allProfiles)) {
-                ops.add(Op.Icon(t.pkg, store.nextIconRev(t.pkg, t.userId), t.userId))
-                icons.add("${t.userId}:${t.pkg}" to png)
+            applyIconPng(item, png, allProfiles)
+        }
+    }
+
+    /** One batch for every profile: either all of them change or none does (and the hook is told once). */
+    private fun applyIconPng(item: AppItem, png: ByteArray, allProfiles: Boolean) {
+        val ops = ArrayList<Op>()
+        val icons = ArrayList<Pair<String, ByteArray>>()
+        for (t in targets(item, allProfiles)) {
+            ops.add(Op.Icon(t.pkg, store.nextIconRev(t.pkg, t.userId), t.userId))
+            icons.add("${t.userId}:${t.pkg}" to png)
+        }
+        if (apply(ops, extraIcons = icons)) {
+            log(ActivityKind.ICON_CHANGED, item)
+            watchOverlay()
+        }
+    }
+
+    // ---- icon packs ----
+    val iconPackRepo = IconPackRepo(application)
+
+    /** Installed icon packs, in the order the picker shows them. */
+    fun installedIconPacks(): List<IconPackInfo> = iconPackRepo.installedPacks()
+
+    /** Applies [drawable] from [pack] to [item] through the same path as a gallery image. */
+    fun setIconFromPack(item: AppItem, pack: String, drawable: String, allProfiles: Boolean = false) {
+        viewModelScope.launch {
+            val png = withContext(Dispatchers.IO) {
+                val legacy = android.os.Build.VERSION.SDK_INT < 34
+                val px = if (legacy) minOf(prefs.iconSize.px, Limits.LEGACY_ICON_PX) else prefs.iconSize.px
+                iconPackRepo.render(pack, drawable, px)?.let {
+                    if (legacy) IconCodec.encodePng(it, px, Limits.LEGACY_ICON_BYTES) else IconCodec.encodePng(it, px)
+                }
             }
-            if (apply(ops, extraIcons = icons)) {
-                log(ActivityKind.ICON_CHANGED, item)
-                watchOverlay()
-            }
+            if (png == null) { _messages.trySend(R.string.msg_icon_unreadable); return@launch }
+            applyIconPng(item, png, allProfiles)
         }
     }
 
