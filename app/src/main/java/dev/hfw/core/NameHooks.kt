@@ -140,7 +140,11 @@ internal object NameHooks {
         if (pkg == null || !LegacyIcons.active) return null
         if (Callers.inSelfScope() || Callers.isVerifying()) return null
         val icon = LegacyIcons.payload(pkg, userId) ?: return null
-        if (Callers.isSelf(Binder.getCallingUid(), null)) return null
+        if (Callers.isSelf(Binder.getCallingUid(), null)) {
+            LegacyIcons.note("$pkg:$userId:self", "$pkg u$userId payload withheld: the caller is the HFW manager itself (it must see the real icon)")
+            return null
+        }
+        LegacyIcons.note("$pkg:$userId:handout:${icon.second}:${Binder.getCallingUid()}", "$pkg u$userId handing the icon (rev ${icon.second}) to uid ${Binder.getCallingUid()}")
         return icon
     }
 

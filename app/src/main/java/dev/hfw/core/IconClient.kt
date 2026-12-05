@@ -27,6 +27,45 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object IconClient {
     private val installed = AtomicBoolean(false)
 
+    /** Set at install time so the hook callbacks can log through the same backend (module log + LSPosed/Vector log). */
+    @Volatile private var backend: HookBackend? = null
+
+    /** Names of the two hooked entry points, used as the "which method triggered it" tag in every log line. */
+    private const val M_UNBADGED = "loadUnbadgedItemIcon"
+    private const val M_LAUNCHER = "LauncherActivityInfo.getIcon"
+
+    /** Flip to true to log every single call instead of the first one per (method, package, revision). */
+    private const val VERBOSE = false
+    private const val MAX_SEEN_KEYS = 1024
+    private val seenKeys = HashSet<String>()
+
+    private val processName: String by lazy {
+        val name: String? = try {
+            Class.forName("android.app.ActivityThread").getMethod("currentProcessName").invoke(null) as? String
+        } catch (_: Throwable) {
+            null
+        }
+        name ?: "pid${android.os.Process.myPid()}"
+    }
+
+    /** True the first time [key] is reported (always true when [VERBOSE]); bounded so it cannot grow forever. */
+    private fun firstTime(key: String): Boolean {
+        if (VERBOSE) return true
+        synchronized(seenKeys) {
+            if (seenKeys.size >= MAX_SEEN_KEYS) seenKeys.clear()
+            return seenKeys.add(key)
+        }
+    }
+
+    private fun trace(method: String, event: String, pkg: String, detail: String = "", dedupeKey: String? = null) {
+        if (dedupeKey != null && !firstTime("$method|$event|$pkg|$dedupeKey")) return
+        try {
+            backend?.log("icon client [$method] $event pkg=$pkg proc=$processName${if (detail.isEmpty()) "" else " $detail"}")
+        } catch (_: Throwable) {
+            // logging must never affect the host app
+        }
+    }
+
     /** Decoded icons, newest last. Small on purpose: only apps with a custom icon ever end up here. */
     private val bitmaps = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?) = size > 48
@@ -34,10 +73,11 @@ internal object IconClient {
 
     fun install(be: HookBackend) {
         if (!installed.compareAndSet(false, true)) return
+        backend = be
         var hooked = 0
         if (hook(be, "android.app.ApplicationPackageManager", "loadUnbadgedItemIcon", unbadgedItemIcon, PackageItemInfo::class.java, ApplicationInfo::class.java)) hooked++
         if (hook(be, "android.content.pm.LauncherActivityInfo", "getIcon", launcherIcon, Int::class.javaPrimitiveType!!)) hooked++
-        be.log("icon client hooks installed: $hooked of 2")
+        be.log("icon client hooks installed: $hooked of 2 in proc=$processName")
         if (hooked == 0) installed.set(false)
     }
 
@@ -56,8 +96,9 @@ internal object IconClient {
                 if (item !is ApplicationInfo && item !is ActivityInfo) return // services, providers, permissions keep their icons
                 val app = (param.args[1] as? ApplicationInfo) ?: (item as? ApplicationInfo) ?: (item as? ActivityInfo)?.applicationInfo ?: return
                 if (item.packageName != app.packageName) return
-                param.setResult(drawableFor(app) ?: return)
-            } catch (_: Throwable) {
+                swapOrLog(M_UNBADGED, param, app, item.javaClass.simpleName)
+            } catch (t: Throwable) {
+                trace(M_UNBADGED, "ERROR", "?", t.toString(), dedupeKey = t.javaClass.name)
                 // leave the original icon
             }
         }
@@ -67,11 +108,29 @@ internal object IconClient {
         override fun before(param: HookParam) {
             try {
                 val app = (param.thisObject as? LauncherActivityInfo)?.applicationInfo ?: return
-                param.setResult(drawableFor(app) ?: return)
-            } catch (_: Throwable) {
+                swapOrLog(M_LAUNCHER, param, app, "density=${param.args.getOrNull(0)}")
+            } catch (t: Throwable) {
+                trace(M_LAUNCHER, "ERROR", "?", t.toString(), dedupeKey = t.javaClass.name)
                 // leave the original icon
             }
         }
+    }
+
+    /** Shared tail of both hooks: log what was seen, swap the icon when a payload exists, log the outcome. */
+    private fun swapOrLog(method: String, param: HookParam, app: ApplicationInfo, via: String) {
+        val pkg = app.packageName
+        val meta = app.metaData
+        val bytes = meta?.getByteArray(Identity.ICON_META_KEY)
+        val rev = meta?.getLong(Identity.ICON_REV_META_KEY, 0L) ?: 0L
+        trace(method, "SEEN", pkg, "via=$via payload=${if (bytes == null) "none" else "${bytes.size}B rev=$rev"}", dedupeKey = "$rev:${bytes?.size}")
+        if (bytes == null) return
+        val drawable = drawableFor(app)
+        if (drawable == null) {
+            trace(method, "SWAP-FAILED (decode)", pkg, "rev=$rev bytes=${bytes.size}", dedupeKey = "$rev")
+            return
+        }
+        param.setResult(drawable)
+        trace(method, "SWAPPED", pkg, "via=$via rev=$rev bytes=${bytes.size}", dedupeKey = "$rev")
     }
 
     private fun drawableFor(app: ApplicationInfo): Drawable? {
