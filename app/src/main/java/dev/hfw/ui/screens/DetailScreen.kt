@@ -100,6 +100,7 @@ fun DetailScreen(
     var confirmReset by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showIcons by remember { mutableStateOf(false) }
+    var showPackSheet by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     // warnings: system apps and HFW itself. 0 = none, 1 = name pending, 2 = icon pending, 3 = hide (HFW only) pending
     val isSelf = app.pkg == dev.hfw.Identity.PACKAGE
@@ -486,10 +487,25 @@ fun DetailScreen(
                 picker.launch("image/*")
                 showIcons = false
             },
+            onIconPack = { showIcons = false; showPackSheet = true },
             onReset = { vm.resetIcon(app, applyAll) },
             onDismiss = { showIcons = false },
             needsModuleBanner = vm.iconHealth == IconHealth.MODULE_MISSING || vm.iconHealth == IconHealth.INSTALLED_INEFFECTIVE,
             onSetupModule = onShowModule,
+        )
+    }
+
+    if (showPackSheet) {
+        val packs = remember { vm.installedIconPacks() }
+        dev.hfw.ui.components.IconPackSheet(
+            repo = vm.iconPackRepo,
+            packs = packs,
+            suggestFor = app.pkg,
+            onPick = { pack, drawable ->
+                vm.setIconFromPack(app, pack, drawable, applyAll)
+                showPackSheet = false
+            },
+            onDismiss = { showPackSheet = false },
         )
     }
 }
