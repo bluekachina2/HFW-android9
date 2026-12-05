@@ -10,29 +10,41 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.util.Log
 import dev.hfw.Identity
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Client side of custom icons on Android 8-13, loaded into every scoped app process (launcher, Settings, SystemUI, ...).
+ * DEBUG BUILD of IconClient: same behaviour as the normal one, plus plain android.util.Log output (tag HFW-ICON) that shows
+ * up in logcat of the process it runs in (launcher, Settings, ...). Set [DEBUG] to false to silence it again.
  *
- * system_server ([LegacyIcons] / [NameHooks]) puts the PNG of the custom icon into the metaData of the ApplicationInfo it
- * hands out. Here the two places that turn such an object into a picture are hooked, and when the payload is present the
- * app's own icon is replaced by it:
- *  - ApplicationPackageManager.loadUnbadgedItemIcon: ApplicationInfo.loadIcon, ActivityInfo.loadIcon, getApplicationIcon,
- *    getActivityIcon - everything that goes through the package manager's icon loading.
- *  - LauncherActivityInfo.getIcon(int): launchers ask for a specific density and bypass the path above.
- *
- *  - ApplicationPackageManager.getDrawable(pkg, resid, appInfo): Samsung One UI 1.x (Android 9) loads every app icon here,
- *    in Settings and the launcher alike, and never reaches the two methods above.
- *
- * Every hook starts with the cheapest possible test (does this ApplicationInfo carry a payload at all?) so apps without a
- * custom icon cost a couple of field reads per call. Nothing is logged and no objects are allocated on that path.
- *
- * Nothing here ever throws into the host app: any problem simply leaves the original icon in place.
+ * Client side of custom icons on Android 8-13, loaded into every scoped app process. See LegacyIcons / NameHooks for the
+ * system_server half. Nothing here ever throws into the host app: any problem simply leaves the original icon in place.
  */
 internal object IconClient {
+    private const val DEBUG = true
+    private const val TAG = "HFW-ICON"
+
+    /** Packages whose every icon request is logged, payload or not (so we can see whether system_server attached one). */
+    private val WATCH = arrayOf("nagramx")
+
     private val installed = AtomicBoolean(false)
+    private val calls = AtomicInteger(0)
+    private val errors = AtomicInteger(0)
+
+    private fun dbg(msg: String) {
+        if (!DEBUG) return
+        try { Log.i(TAG, msg) } catch (_: Throwable) {}
+    }
+
+    private fun dbgErr(msg: String, t: Throwable) {
+        if (!DEBUG) return
+        if (errors.incrementAndGet() > 30) return
+        try { Log.w(TAG, msg, t) } catch (_: Throwable) {}
+    }
+
+    private fun watched(pkg: String?): Boolean = pkg != null && WATCH.any { pkg.contains(it) }
 
     /** Decoded icons, newest last. Small on purpose: only apps with a custom icon ever end up here. */
     private val bitmaps = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
@@ -40,20 +52,24 @@ internal object IconClient {
     }
 
     fun install(be: HookBackend) {
+        dbg("install() called in pid=${android.os.Process.myPid()} alreadyInstalled=${installed.get()}")
         if (!installed.compareAndSet(false, true)) return
         var hooked = 0
         if (hook(be, "android.app.ApplicationPackageManager", "loadUnbadgedItemIcon", unbadgedItemIcon, PackageItemInfo::class.java, ApplicationInfo::class.java)) hooked++
         if (hook(be, "android.content.pm.LauncherActivityInfo", "getIcon", launcherIcon, Int::class.javaPrimitiveType!!)) hooked++
         if (hook(be, "android.app.ApplicationPackageManager", "getDrawable", getDrawableIcon, String::class.java, Int::class.javaPrimitiveType!!, ApplicationInfo::class.java)) hooked++
         be.log("icon client hooks installed: $hooked of 3")
+        dbg("icon client hooks installed: $hooked of 3 (pid=${android.os.Process.myPid()})")
         if (hooked == 0) installed.set(false)
     }
 
     private fun hook(be: HookBackend, className: String, method: String, cb: HookCallback, vararg types: Class<*>): Boolean = try {
         be.hookMethod(Class.forName(className).getDeclaredMethod(method, *types), cb)
+        dbg("hooked $className.$method")
         true
     } catch (t: Throwable) {
         be.log("icon client: cannot hook $className.$method", t)
+        dbgErr("cannot hook $className.$method", t)
         false
     }
 
@@ -63,10 +79,16 @@ internal object IconClient {
                 val item = param.args[0] as? PackageItemInfo ?: return
                 if (item !is ApplicationInfo && item !is ActivityInfo) return // services, providers, permissions keep their icons
                 val app = (param.args[1] as? ApplicationInfo) ?: (item as? ApplicationInfo) ?: (item as? ActivityInfo)?.applicationInfo ?: return
+                val hasMeta = app.metaData?.containsKey(Identity.ICON_META_KEY) == true
+                if (hasMeta || watched(app.packageName) || calls.incrementAndGet() <= 5) {
+                    dbg("unbadgedItemIcon pkg=${item.packageName} app=${app.packageName} hasPayload=$hasMeta")
+                }
                 if (item.packageName != app.packageName) return
-                param.setResult(drawableFor(app) ?: return)
-            } catch (_: Throwable) {
-                // leave the original icon
+                val d = drawableFor(app) ?: return
+                dbg("unbadgedItemIcon -> replaced icon of ${app.packageName}")
+                param.setResult(d)
+            } catch (t: Throwable) {
+                dbgErr("unbadgedItemIcon failed", t) // leave the original icon
             }
         }
     }
@@ -75,9 +97,15 @@ internal object IconClient {
         override fun before(param: HookParam) {
             try {
                 val app = (param.thisObject as? LauncherActivityInfo)?.applicationInfo ?: return
-                param.setResult(drawableFor(app) ?: return)
-            } catch (_: Throwable) {
-                // leave the original icon
+                val hasMeta = app.metaData?.containsKey(Identity.ICON_META_KEY) == true
+                if (hasMeta || watched(app.packageName) || calls.incrementAndGet() <= 5) {
+                    dbg("LauncherActivityInfo.getIcon pkg=${app.packageName} hasPayload=$hasMeta")
+                }
+                val d = drawableFor(app) ?: return
+                dbg("LauncherActivityInfo.getIcon -> replaced icon of ${app.packageName}")
+                param.setResult(d)
+            } catch (t: Throwable) {
+                dbgErr("getIcon failed", t) // leave the original icon
             }
         }
     }
@@ -88,13 +116,22 @@ internal object IconClient {
                 val resid = param.args[1] as? Int ?: return
                 if (resid == 0) return
                 val app = param.args[2] as? ApplicationInfo ?: return
-                if (app.metaData?.containsKey(Identity.ICON_META_KEY) != true) return // normal app: the common, cheap exit
+                val hasMeta = app.metaData?.containsKey(Identity.ICON_META_KEY) == true
+                if (hasMeta || watched(app.packageName)) {
+                    dbg("getDrawable pkg=${param.args[0]} app=${app.packageName} resid=$resid appIcon=${app.icon} hasPayload=$hasMeta")
+                }
+                if (!hasMeta) return // normal app: the common, cheap exit
                 val pkg = param.args[0] as? String
                 if (pkg != null && pkg != app.packageName) return
-                if (resid != app.icon && !isIconResource(param.thisObject as? PackageManager, app, resid)) return
-                param.setResult(drawableFor(app) ?: return)
-            } catch (_: Throwable) {
-                // leave the original icon
+                if (resid != app.icon && !isIconResource(param.thisObject as? PackageManager, app, resid)) {
+                    dbg("getDrawable: resid $resid of ${app.packageName} is not an icon resource, skipped")
+                    return
+                }
+                val d = drawableFor(app) ?: return
+                dbg("getDrawable -> replaced icon of ${app.packageName}")
+                param.setResult(d)
+            } catch (t: Throwable) {
+                dbgErr("getDrawable failed", t) // leave the original icon
             }
         }
     }
@@ -112,7 +149,13 @@ internal object IconClient {
         val bytes = meta.getByteArray(Identity.ICON_META_KEY) ?: return null
         val rev = meta.getLong(Identity.ICON_REV_META_KEY, 0L)
         val key = "${app.packageName}:${app.uid / 100_000}:$rev:${bytes.size}"
-        val bmp = synchronized(bitmaps) { bitmaps[key] } ?: decode(bytes)?.also { synchronized(bitmaps) { bitmaps[key] = it } } ?: return null
+        val cached = synchronized(bitmaps) { bitmaps[key] }
+        val bmp = cached ?: decode(bytes)?.also { synchronized(bitmaps) { bitmaps[key] = it } }
+        if (bmp == null) {
+            dbg("drawableFor ${app.packageName}: payload ${bytes.size} bytes but decode FAILED")
+            return null
+        }
+        dbg("drawableFor ${app.packageName}: payload ${bytes.size} bytes rev=$rev bitmap=${bmp.width}x${bmp.height} cached=${cached != null}")
         return BitmapDrawable(Resources.getSystem(), bmp)
     }
 
@@ -120,7 +163,8 @@ internal object IconClient {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also {
             it.density = Bitmap.DENSITY_NONE // intrinsic size = pixel size; the launcher scales to what it needs
         }
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        dbgErr("decode failed", t)
         null
     }
 }
