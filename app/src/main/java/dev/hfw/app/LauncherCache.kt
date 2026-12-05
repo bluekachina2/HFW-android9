@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -20,13 +22,19 @@ object LauncherCache {
     private const val DB = "/data/data/$PKG/databases/launcher.db"
     // [l] keeps the pattern from matching the shell that runs this very script (pkill -f would kill it before it got to sqlite3)
     private const val KILL = "pkill -f 'com.sec.android.app.[l]auncher'"
-    private const val SCRIPT = "$KILL; sqlite3 $DB \"delete from icons;\"; rc=\$?; $KILL; exit \$rc"
+    // an app process has a shorter PATH than adb shell: add the places sqlite3 / pkill usually live (Magisk, busybox, xbin)
+    private const val PATHS = "export PATH=\$PATH:/sbin:/system/bin:/system/xbin:/vendor/bin:/data/adb/magisk:/data/adb/ksu/bin:/data/adb/ap/bin"
+    private const val SCRIPT = "$PATHS; $KILL; sqlite3 $DB \"delete from icons;\"; rc=\$?; $KILL; exit \$rc"
 
     /** Time for system_server to finish building the new icon before the launcher restarts and re-reads it. */
     private const val SETTLE_MS = 2500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pending: Job? = null
+
+    private val _lastResult = MutableStateFlow("")
+    /** What the last wipe did, e.g. "ok" or "exit 127: sqlite3: not found". Empty until a wipe ran. */
+    val lastResult: StateFlow<String> get() = _lastResult
 
     /** Wipes after [SETTLE_MS]; several icon changes in a row restart the wait and cause a single wipe. */
     @Synchronized
@@ -38,13 +46,16 @@ object LauncherCache {
         }
     }
 
-    /** True when `su` ran the commands and exited with 0. */
+    /** True when `su` ran the commands and exited with 0; [lastResult] says what happened. */
     suspend fun wipeNow(): Boolean = withContext(Dispatchers.IO) {
         try {
             val p = ProcessBuilder("su", "-c", SCRIPT).redirectErrorStream(true).start()
-            p.inputStream.readBytes()
-            p.waitFor() == 0
-        } catch (_: Throwable) {
+            val out = p.inputStream.readBytes().toString(Charsets.UTF_8).trim().take(160)
+            val code = p.waitFor()
+            _lastResult.value = if (code == 0) "ok" else "exit $code" + if (out.isEmpty()) "" else ": $out"
+            code == 0
+        } catch (t: Throwable) {
+            _lastResult.value = "su could not start: ${t.javaClass.simpleName}: ${t.message}".take(160)
             false
         }
     }

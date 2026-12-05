@@ -88,6 +88,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -328,7 +329,9 @@ fun SettingsScreen(
                     InfoRow(
                         icon = Icons.Rounded.Refresh,
                         title = stringResource(R.string.set_clear_launcher_cache),
-                        subtitle = stringResource(R.string.set_clear_launcher_cache_sub),
+                        subtitle = dev.hfw.app.LauncherCache.lastResult.collectAsState().value.let { r ->
+                            if (r.isEmpty()) stringResource(R.string.set_clear_launcher_cache_sub) else "${stringResource(R.string.set_clear_launcher_cache_sub)}\n$r"
+                        },
                         ok = true,
                         onClick = { vm.wipeLauncherIconCache() },
                     )
