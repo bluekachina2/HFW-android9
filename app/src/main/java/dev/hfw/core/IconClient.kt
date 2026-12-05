@@ -57,13 +57,15 @@ internal object IconClient {
         }
     }
 
+    /** Every client line goes to logcat directly (tag HFW-icon) and through the Xposed logger, so it shows up even if one of them is broken. */
+    private fun out(msg: String, t: Throwable? = null) {
+        try { if (t != null) android.util.Log.w("HFW-icon", msg, t) else android.util.Log.i("HFW-icon", msg) } catch (_: Throwable) {}
+        try { backend?.log(msg, t) } catch (_: Throwable) {}
+    }
+
     private fun trace(method: String, event: String, pkg: String, detail: String = "", dedupeKey: String? = null) {
         if (dedupeKey != null && !firstTime("$method|$event|$pkg|$dedupeKey")) return
-        try {
-            backend?.log("icon client [$method] $event pkg=$pkg proc=$processName${if (detail.isEmpty()) "" else " $detail"}")
-        } catch (_: Throwable) {
-            // logging must never affect the host app
-        }
+        out("icon client [$method] $event pkg=$pkg proc=$processName${if (detail.isEmpty()) "" else " $detail"}")
     }
 
     /** Decoded icons, newest last. Small on purpose: only apps with a custom icon ever end up here. */
@@ -74,10 +76,11 @@ internal object IconClient {
     fun install(be: HookBackend) {
         if (!installed.compareAndSet(false, true)) return
         backend = be
+        out("icon client install() running in proc=$processName")
         var hooked = 0
         if (hook(be, "android.app.ApplicationPackageManager", "loadUnbadgedItemIcon", unbadgedItemIcon, PackageItemInfo::class.java, ApplicationInfo::class.java)) hooked++
         if (hook(be, "android.content.pm.LauncherActivityInfo", "getIcon", launcherIcon, Int::class.javaPrimitiveType!!)) hooked++
-        be.log("icon client hooks installed: $hooked of 2 in proc=$processName")
+        out("icon client hooks installed: $hooked of 2 in proc=$processName")
         if (hooked == 0) installed.set(false)
     }
 
@@ -85,7 +88,7 @@ internal object IconClient {
         be.hookMethod(Class.forName(className).getDeclaredMethod(method, *types), cb)
         true
     } catch (t: Throwable) {
-        be.log("icon client: cannot hook $className.$method", t)
+        out("icon client: cannot hook $className.$method", t)
         false
     }
 

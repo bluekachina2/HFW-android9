@@ -34,6 +34,7 @@ abstract class ModernModuleCore : XposedModule() {
      * in every process the user added to the module's scope. onPackageReady, not onPackageLoaded: the latter is Android 10+.
      */
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
+        android.util.Log.i("HFW-icon", "onPackageReady pkg=${param.packageName} proc=$processName legacyActive=${LegacyIcons.active}")
         if (!LegacyIcons.active) return
         if (processName == "system_server" || param.packageName == "android" || param.packageName == dev.hfw.Identity.PACKAGE) return
         try {
