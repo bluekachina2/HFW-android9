@@ -33,6 +33,8 @@ internal object IconClient {
     /** Names of the two hooked entry points, used as the "which method triggered it" tag in every log line. */
     private const val M_UNBADGED = "loadUnbadgedItemIcon"
     private const val M_LAUNCHER = "LauncherActivityInfo.getIcon"
+    private const val M_GETDRAWABLE = "getDrawable"
+    private const val HOOK_COUNT = 3
 
     /** Flip to true to log every single call instead of the first one per (method, package, revision). */
     private const val VERBOSE = false
@@ -84,6 +86,7 @@ internal object IconClient {
 
     private fun describe(a: Any?): String = when (a) {
         null -> "null"
+        is ApplicationInfo -> "ApplicationInfo:${a.packageName}${if (a.metaData?.containsKey(Identity.ICON_META_KEY) == true) "+PAYLOAD" else ""}"
         is PackageItemInfo -> "${a.javaClass.simpleName}:${a.packageName}"
         is android.content.ComponentName -> a.flattenToShortString()
         is String -> a.take(80)
@@ -149,7 +152,10 @@ internal object IconClient {
         var hooked = 0
         if (hook(be, "android.app.ApplicationPackageManager", "loadUnbadgedItemIcon", unbadgedItemIcon, PackageItemInfo::class.java, ApplicationInfo::class.java)) hooked++
         if (hook(be, "android.content.pm.LauncherActivityInfo", "getIcon", launcherIcon, Int::class.javaPrimitiveType!!)) hooked++
-        out("icon client hooks installed: $hooked of 2 in proc=$processName")
+        // Samsung One UI (Android 9): Settings and the launcher load app icons through getDrawable(pkg, resid, appInfo),
+        // never through loadUnbadgedItemIcon.
+        if (hook(be, "android.app.ApplicationPackageManager", "getDrawable", getDrawableIcon, String::class.java, Int::class.javaPrimitiveType!!, ApplicationInfo::class.java)) hooked++
+        out("icon client hooks installed: $hooked of $HOOK_COUNT in proc=$processName")
         if (PROBES) out("icon client probes installed: ${installProbes(be)} in proc=$processName")
         if (hooked == 0) installed.set(false)
     }
@@ -189,6 +195,34 @@ internal object IconClient {
                 // leave the original icon
             }
         }
+    }
+
+    private val getDrawableIcon = object : HookCallback() {
+        override fun before(param: HookParam) {
+            try {
+                val resid = param.args[1] as? Int ?: return
+                val app = param.args[2] as? ApplicationInfo ?: return
+                if (resid == 0) return
+                val pkg = param.args[0] as? String
+                if (pkg != null && pkg != app.packageName) return
+                if (app.metaData?.getByteArray(Identity.ICON_META_KEY) == null) return // normal app: leave alone
+                if (resid != app.icon && !isIconResource(param.thisObject as? android.content.pm.PackageManager, app, resid)) {
+                    trace(M_GETDRAWABLE, "SKIPPED (not an icon resource)", app.packageName, "resid=$resid appIcon=${app.icon}", dedupeKey = "$resid")
+                    return
+                }
+                swapOrLog(M_GETDRAWABLE, param, app, "resid=$resid")
+            } catch (t: Throwable) {
+                trace(M_GETDRAWABLE, "ERROR", "?", t.toString(), dedupeKey = t.javaClass.name)
+            }
+        }
+    }
+
+    /** getDrawable is also used for other resources: only a mipmap or an ic_launcher* entry counts as an app icon. */
+    private fun isIconResource(pm: android.content.pm.PackageManager?, app: ApplicationInfo, resid: Int): Boolean = try {
+        val res = pm?.getResourcesForApplication(app)
+        res?.getResourceTypeName(resid) == "mipmap" || res?.getResourceEntryName(resid)?.startsWith("ic_launcher") == true
+    } catch (_: Throwable) {
+        false
     }
 
     /** Shared tail of both hooks: log what was seen, swap the icon when a payload exists, log the outcome. */
