@@ -1,0 +1,6 @@
+id=hfw_sepolicy
+name=HFW SELinux rule
+version=0.3
+versionCode=3
+author=HFW
+description=Lets idmap2d read the icon files system_server hands it, so HFW icon overlays work (Android 14+). Names and hiding work without it.

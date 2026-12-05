@@ -1,0 +1,113 @@
+name: Android CI & Release
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+
+      - name: Set up Keystore for Build Validation
+        run: |
+          mkdir -p ~/.android ~/.config/.android
+          keytool -genkeypair -alias androiddebugkey -keypass android -keystore ~/.android/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          cp ~/.android/debug.keystore ~/.config/.android/debug.keystore
+
+      - name: Check the bundled SELinux module zip matches sepolicy-module/
+        run: |
+          # app/src/main/assets/hfw_sepolicy.zip is what the app hands to the root manager; it must be rebuilt (scripts/pack-sepolicy.sh)
+          # whenever something in sepolicy-module/ changes, otherwise users install an outdated rule.
+          tmp="$(mktemp -d)"
+          unzip -q app/src/main/assets/hfw_sepolicy.zip -d "$tmp"
+          if ! diff -r "$tmp" sepolicy-module; then
+            echo "::error::hfw_sepolicy.zip is out of date. Run scripts/pack-sepolicy.sh and commit the result."
+            exit 1
+          fi
+
+      - name: Run API 101 Check, Unit Tests & Debug APK
+        run: ./gradlew --no-configuration-cache :app:verifyApi101Core test assembleDebug
+
+      - name: Build Release APK
+        env:
+          HFW_KEYSTORE_BASE64: ${{ secrets.HFW_KEYSTORE_BASE64 }}
+          HFW_KEYSTORE_PASSWORD: ${{ secrets.HFW_KEYSTORE_PASSWORD }}
+          HFW_KEY_ALIAS: ${{ secrets.HFW_KEY_ALIAS }}
+          HFW_KEY_PASSWORD: ${{ secrets.HFW_KEY_PASSWORD }}
+          HFW_CERT_SHA256: ${{ secrets.HFW_CERT_SHA256 }}
+        run: |
+          if [ -n "${HFW_KEYSTORE_BASE64:-}" ]; then
+            export HFW_KEYSTORE="${{ runner.temp }}/hfw-release.jks"
+            printf '%s' "$HFW_KEYSTORE_BASE64" | base64 -d > "$HFW_KEYSTORE"
+          else
+            # No release key (forks, pull requests): the APK is signed with a throw-away debug key. That is fine for a CI
+            # check, but such a build must never be published as a release.
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::Tag build without the release keystore secret (HFW_KEYSTORE_BASE64): refusing to publish a debug-signed release."
+              exit 1
+            fi
+            unset HFW_CERT_SHA256
+          fi
+          ./gradlew --no-configuration-cache assembleRelease
+
+      - name: Prepare Named APKs
+        run: |
+          mkdir -p dist
+          VERSION_TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$VERSION_TAG" =~ ^v[0-9] ]]; then
+            RAW_VER=$(awk -F '"' '/versionName/ {print $2}' app/build.gradle.kts)
+            VERSION_TAG="v${RAW_VER}"
+          fi
+          echo "Packaging version: $VERSION_TAG"
+          cp app/build/outputs/apk/release/app-release.apk "dist/HFW-${VERSION_TAG}-release.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/HFW-${VERSION_TAG}-debug.apk"
+
+      - name: Upload HFW APK Artifacts
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: HFW-apks
+          path: dist/*.apk
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Download HFW APK Artifacts
+        uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4.1.9
+        with:
+          name: HFW-apks
+          path: dist
+
+      - name: Publish GitHub Release on Tag
+        uses: softprops/action-gh-release@c062e08bd532815e2082a85e87e3ef29c3e6d191 # v2.0.8
+        with:
+          files: dist/*.apk
+          name: HFW ${{ github.ref_name }}
+          generate_release_notes: true

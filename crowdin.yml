@@ -1,0 +1,8 @@
+preserve_hierarchy: true
+files:
+  - source: /app/src/main/res/values/strings.xml
+    translation: /app/src/main/res/values-%android_code%/strings.xml
+    skip_untranslated_files: true
+    languages_mapping:
+      android_code:
+        tr: tr
