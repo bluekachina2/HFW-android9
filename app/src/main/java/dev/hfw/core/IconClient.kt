@@ -63,6 +63,75 @@ internal object IconClient {
         try { backend?.log(msg, t) } catch (_: Throwable) {}
     }
 
+    // ---- diagnostic probes: find out which icon-loading method a process really uses -----------------------------
+
+    /** Log-only hooks on the other icon entry points. Set to false once the real path is known. */
+    private const val PROBES = true
+    private const val PROBE_LIMIT = 6
+    private val probeCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private val probeTargets = listOf(
+        "android.app.ApplicationPackageManager" to listOf(
+            "getApplicationIcon", "getActivityIcon", "getDrawable", "getUserBadgedIcon",
+            "getUserBadgedDrawableForDensity", "loadItemIcon", "getDefaultActivityIcon"
+        ),
+        "android.content.pm.PackageItemInfo" to listOf("loadIcon", "loadUnbadgedIcon"),
+        "android.content.pm.ApplicationInfo" to listOf("loadIcon", "loadUnbadgedIcon"),
+        "android.content.pm.ActivityInfo" to listOf("loadIcon"),
+        "android.content.pm.ResolveInfo" to listOf("loadIcon"),
+        "android.content.pm.LauncherActivityInfo" to listOf("getBadgedIcon")
+    )
+
+    private fun describe(a: Any?): String = when (a) {
+        null -> "null"
+        is PackageItemInfo -> "${a.javaClass.simpleName}:${a.packageName}"
+        is android.content.ComponentName -> a.flattenToShortString()
+        is String -> a.take(80)
+        is Number, is Boolean -> a.toString()
+        else -> a.javaClass.simpleName
+    }
+
+    private fun probeLog(tag: String, param: HookParam) {
+        try {
+            val desc = param.args.joinToString { describe(it) }
+            val ours = desc.contains("nagramx") // always interesting, counted separately
+            val key = if (ours) "$tag!" else tag
+            val n = (probeCounts[key] ?: 0) + 1
+            probeCounts[key] = n
+            if (n > (if (ours) 20 else PROBE_LIMIT)) return
+            out("probe [$tag] call#$n${if (ours) " NAGRAMX" else ""} args=($desc) this=${describe(param.thisObject)} proc=$processName")
+            if (n == 1) {
+                val frames = Throwable().stackTrace
+                    .filter { f -> !f.className.startsWith("dev.hfw") && !f.className.startsWith("org.lsposed") && !f.className.startsWith("io.github.libxposed") && !f.className.startsWith("de.robv") }
+                    .take(12).joinToString(" <- ") { f -> "${f.className.substringAfterLast('.')}.${f.methodName}" }
+                out("probe [$tag] stack: $frames")
+            }
+        } catch (_: Throwable) {
+            // diagnostics only
+        }
+    }
+
+    private fun probeCallback(tag: String) = object : HookCallback() {
+        override fun before(param: HookParam) = probeLog(tag, param)
+    }
+
+    private fun installProbes(be: HookBackend): Int {
+        var n = 0
+        for ((cls, names) in probeTargets) {
+            val c = try { Class.forName(cls) } catch (_: Throwable) { continue }
+            for (m in c.declaredMethods) {
+                if (m.name !in names) continue
+                try {
+                    be.hookMethod(m, probeCallback("${c.simpleName}.${m.name}"))
+                    n++
+                } catch (_: Throwable) {
+                    // not hookable on this Android version
+                }
+            }
+        }
+        return n
+    }
+
     private fun trace(method: String, event: String, pkg: String, detail: String = "", dedupeKey: String? = null) {
         if (dedupeKey != null && !firstTime("$method|$event|$pkg|$dedupeKey")) return
         out("icon client [$method] $event pkg=$pkg proc=$processName${if (detail.isEmpty()) "" else " $detail"}")
@@ -81,6 +150,7 @@ internal object IconClient {
         if (hook(be, "android.app.ApplicationPackageManager", "loadUnbadgedItemIcon", unbadgedItemIcon, PackageItemInfo::class.java, ApplicationInfo::class.java)) hooked++
         if (hook(be, "android.content.pm.LauncherActivityInfo", "getIcon", launcherIcon, Int::class.javaPrimitiveType!!)) hooked++
         out("icon client hooks installed: $hooked of 2 in proc=$processName")
+        if (PROBES) out("icon client probes installed: ${installProbes(be)} in proc=$processName")
         if (hooked == 0) installed.set(false)
     }
 
@@ -94,6 +164,7 @@ internal object IconClient {
 
     private val unbadgedItemIcon = object : HookCallback() {
         override fun before(param: HookParam) {
+            if (PROBES) probeLog("RAW $M_UNBADGED", param)
             try {
                 val item = param.args[0] as? PackageItemInfo ?: return
                 if (item !is ApplicationInfo && item !is ActivityInfo) return // services, providers, permissions keep their icons
@@ -109,6 +180,7 @@ internal object IconClient {
 
     private val launcherIcon = object : HookCallback() {
         override fun before(param: HookParam) {
+            if (PROBES) probeLog("RAW $M_LAUNCHER", param)
             try {
                 val app = (param.thisObject as? LauncherActivityInfo)?.applicationInfo ?: return
                 swapOrLog(M_LAUNCHER, param, app, "density=${param.args.getOrNull(0)}")
