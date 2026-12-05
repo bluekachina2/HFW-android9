@@ -134,6 +134,8 @@ class IconPackRepo(private val ctx: Context) {
             "com.gau.go.launcherex.theme",
             "org.adw.launcher.icons.ACTION_PICK_ICON",
         )
-        private val COMPONENT = Regex("ComponentInfo\\{([^/]+)/([^}]+)}")
+        // Both braces escaped: Android's ICU regex engine rejects a bare "}" (the JVM accepts it), which threw while the class loaded.
+        // Lazy, so a pattern problem can never again take down the ViewModel at startup.
+        private val COMPONENT by lazy { Regex("ComponentInfo\\{([^/]+)/([^}]+)\\}") }
     }
 }
