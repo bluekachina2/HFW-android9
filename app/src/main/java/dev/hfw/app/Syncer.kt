@@ -5,6 +5,7 @@ import dev.hfw.data.RemoveFailure
 import dev.hfw.data.RemoveState
 import dev.hfw.state.AppRule
 import dev.hfw.state.Limits
+import dev.hfw.state.Op
 import dev.hfw.state.Request
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,11 +73,15 @@ class Syncer(private val store: RuleStore, private val client: HookClient) {
         _link.value = Link.ONLINE
 
         // 1. replay the queue
+        var iconsChanged = false
         while (true) {
             val batch = store.batch(Limits.MAX_OPS, 80_000)
             if (batch.isEmpty()) break
             when (client.update(Request(UUID.randomUUID().toString(), batch))) {
-                is HookClient.UpdateResult.Ok -> store.ack(batch)
+                is HookClient.UpdateResult.Ok -> {
+                    store.ack(batch)
+                    if (batch.any { it is Op.Icon }) iconsChanged = true
+                }
                 HookClient.UpdateResult.Unreachable -> { _link.value = Link.OFFLINE; return@withLock }
                 HookClient.UpdateResult.Rejected -> {
                     val remote = client.stateGet()
@@ -87,6 +92,8 @@ class Syncer(private val store: RuleStore, private val client: HookClient) {
                 }
             }
         }
+
+        if (iconsChanged) LauncherCache.wipeSoon() // the launcher's own icon cache would keep showing the old picture
 
         // 2. reconcile
         val now = client.ping() ?: run { _link.value = Link.OFFLINE; return@withLock }

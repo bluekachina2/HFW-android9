@@ -163,8 +163,6 @@ internal object StateStore {
         }
         if (!persist(after)) return false
         snapshot = after
-        // the launcher may only rebuild its icon cache once the new payload is visible in the snapshot
-        if (status == Overlay.OK && LegacyIcons.active) LauncherIconCache.wipeAsync()
         true
     }
 

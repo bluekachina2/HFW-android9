@@ -309,7 +309,7 @@ fun SettingsScreen(
 
             // ---- icons ----
             item(key = "icons") {
-                Group(if (Caps.icon) R.string.group_icons else R.string.group_launcher, if (Caps.icon) 2 else 1) {
+                Group(if (Caps.icon) R.string.group_icons else R.string.group_launcher, if (Caps.icon) 3 else 2) {
                     if (Caps.icon) {
                         ChoiceRow(
                             title = stringResource(R.string.set_icon_size),
@@ -324,6 +324,13 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.set_refresh_sub),
                         ok = true,
                         onClick = { vm.refreshLaunchers() },
+                    )
+                    InfoRow(
+                        icon = Icons.Rounded.Refresh,
+                        title = stringResource(R.string.set_clear_launcher_cache),
+                        subtitle = stringResource(R.string.set_clear_launcher_cache_sub),
+                        ok = true,
+                        onClick = { vm.wipeLauncherIconCache() },
                     )
                 }
             }

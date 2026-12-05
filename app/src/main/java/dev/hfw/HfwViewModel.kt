@@ -764,6 +764,12 @@ class HfwViewModel(application: Application) : AndroidViewModel(application) {
         if (apply(listOf(Op.Refresh(pkgs.distinct().take(90), true)))) { _messages.trySend(R.string.msg_refresh_sent); watchOverlay() }
     }
 
+    fun wipeLauncherIconCache() {
+        viewModelScope.launch {
+            _messages.trySend(if (dev.hfw.app.LauncherCache.wipeNow()) R.string.msg_launcher_cache_ok else R.string.msg_launcher_cache_failed)
+        }
+    }
+
     /** Overlay building happens asynchronously in system_server: poll its ledger for a few seconds. */
     private fun watchOverlay() {
         viewModelScope.launch { repeat(6) { delay(1500); syncer.refreshOverlays() } }
