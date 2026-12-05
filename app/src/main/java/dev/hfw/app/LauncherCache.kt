@@ -18,7 +18,9 @@ import kotlinx.coroutines.withContext
 object LauncherCache {
     private const val PKG = "com.sec.android.app.launcher"
     private const val DB = "/data/data/$PKG/databases/launcher.db"
-    private const val SCRIPT = "pkill -f $PKG; sqlite3 $DB \"delete from icons;\"; pkill -f $PKG"
+    // [l] keeps the pattern from matching the shell that runs this very script (pkill -f would kill it before it got to sqlite3)
+    private const val KILL = "pkill -f 'com.sec.android.app.[l]auncher'"
+    private const val SCRIPT = "$KILL; sqlite3 $DB \"delete from icons;\"; rc=\$?; $KILL; exit \$rc"
 
     /** Time for system_server to finish building the new icon before the launcher restarts and re-reads it. */
     private const val SETTLE_MS = 2500L
